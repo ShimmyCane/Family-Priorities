@@ -1,6 +1,6 @@
 /* Family Priorities: quick add. Parses a short text such as
      "pack lunch" / "Tomorrow"      -> title "pack lunch", due tomorrow
-     "pack Felix lunch" / "3 d"     -> title "pack Felix lunch", due in 3 days
+     "pack the lunch" / "3 d"     -> title "pack the lunch", due in 3 days
      "pack lunch 12/23 **"          -> title "pack lunch", due 23 Dec, priority 2
      "pack lunch 12/23 2"           -> the same, priority 2
    window.FP.quickAdd = { parse(text, today) }. Plain ES5, no libraries. */

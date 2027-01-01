@@ -64,7 +64,7 @@
     {
       "name": "fp_touch_updated_at",
       "intent": "Trigger function that keeps fp_tasks.updated_at current.",
-      "status": "planned",
+      "status": "applied",
       "files": [
         "supabase/001_fp.sql"
       ]

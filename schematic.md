@@ -4,7 +4,7 @@ Track: A (touch targets, ⚙️ drawer, offline first), with a **quiet look**: o
 
 Purpose: a shared task list for two partners. Each sees their own top five and the other's at a glance. A task is handed over by swipe and has to be accepted, instead of being nagged about.
 
-Status: 0.1.7 (2026-12-25) adds the Calendar tab and the notes-for-improvement box. MVP 0.1.0 built (2026-12-21). Works on the device without sign-in; database applied to the Family project 2026-12-21 (tested first, then verified read-only). Decisions are in `convo/convo v0.2.md`. Read that first.
+Status: 0.2.0 (2027-01-01) is a clean-up: safer offline queue and sign-in move, paged loading. 0.1.7 (2026-12-25) adds the Calendar tab and the notes-for-improvement box. MVP 0.1.0 built (2026-12-21). Works on the device without sign-in; database applied to the Family project 2026-12-21 (tested first, then verified read-only). Decisions are in `convo/convo v0.2.md`. Read that first.
 
 ## What it is, and is not
 - For new things the two of you want from each other. **Not** for repeating chores (Family Habits).
@@ -58,6 +58,7 @@ js/calview.js        window.FP.calview   the Calendar screen (0.1.7)
 js/notes.js          window.FP.notes     the notes-for-improvement box in ⚙️ (0.1.7)
 supabase/           test_001_fp.sql, 001_fp.sql, verify_001_fp.sql
 database.json, version log.md, todo.md
+tests/              store.test.js (node), smoke.test.js (playwright, no network)
 ```
 Script order in `index.html`: config, store, gestures, detail, shopping, calendar (ICS), calview, notes, quickadd, app. Plain ES5-style JavaScript like English Class (var, function, no modules, no build step, no libraries, no CDN). Plain `fetch` against `/rest/v1` and `/auth/v1`, like `03 Projects/English Class/js/app.js` (see its `headers`, `dbGet`, `dbPost`, `signIn` and `refreshSession`). Built with DOM calls, never `innerHTML` on user text.
 
@@ -74,7 +75,7 @@ Task   { id, title, notes, listId, owner, createdBy, status, handoffFrom, handof
 Message{ id, taskId, author, body, createdAt }
 Item   { id, name, quantity, ticked, addedBy, createdAt }
 ```
-Modes: `'device'` (not signed in; everything in localStorage, ids start `loc-`), `'live'` (signed in, database is the truth, cache in localStorage), `'offline'` (signed in but the network failed; changes queue and flush when back). `?demo=1` in the URL starts device mode with synthetic demo data (people "Alex" and "Sam", a few tasks) for tests and screenshots.
+Modes: `'device'` (not signed in; everything in localStorage, ids start `loc-`), `'live'` (signed in, database is the truth, cache in localStorage), `'offline'` (signed in but the network failed; changes queue and flush when back). If a sign-in expires, or on sign out, unsent changes are set aside on the device as `queue.<user id>` and sent only at that user's next sign-in. Moving device data into the database at sign-in can be repeated safely: each row gets its id on the device before it is sent. Tasks, lists, shopping and a task's messages are read in pages of 1000. `?demo=1` in the URL starts device mode with synthetic demo data (people "Alex" and "Sam", a few tasks) for tests and screenshots.
 
 API:
 ```

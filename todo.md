@@ -19,4 +19,8 @@
 
 Not planned: private tasks, reminders, notifications, repeat tasks (Family Habits).
 
+## 0.2.0 clean-up (2027-01-01), possible later work
+12. While the page is visible all five tables are read in full every 20 s. Fetching only changed rows would need deletions to be tracked (a schema change).
+13. The message poll reads the newest 500 only; an unread message older than that is not counted on the badge.
+
 To check on a real phone for 0.1.7: the Calendar filters and the day list; saving a note while signed in, and that it shows in the other person's ⚙️ panel.
