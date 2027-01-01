@@ -2,6 +2,7 @@
 
 | Version | Build | Tint (`--paper`) | What changed |
 |---|---|---|---|
+| 0.1.8 | 2027-01-01-1 | #eeede8 | A "See more projects" link near the bottom of ⚙️, opening the family projects page in a new tab. |
 | 0.1.7 | 2026-12-25-1 | #efeee9 | New Calendar tab: a month grid with dots (orange = due date, green = event from start to end). Filters: Mine or All family; Events, Due dates or All items. Tap a day for its items; tap an item to open it. New "Notes for improvement" box in ⚙️: saved on this device, and to the family database (`gen_notes`, project Family Priorities) when signed in, with the screen it was written on. Mark done or reopen. |
 | 0.1.6 | 2026-12-22-2 | #f0efea | New setting "Reorder partner's list" in ⚙️, off by default. Your partner's list is locked (no drag, handle hidden) until it is turned on. Your own list can always be reordered. |
 | 0.1.5 | 2026-12-22-1 | #f1f0eb | On a phone the whole app is 90% of the screen width, centred (about 10% narrower). Tablets and computers unchanged. |

@@ -709,6 +709,12 @@
 
     if (FP.notes && FP.notes.render) { wrap.appendChild(FP.notes.render()); }
 
+    var more = el('a', null, 'See more projects');
+    more.href = 'https://shimmycane.github.io/Index/categories/family.html';
+    more.target = '_blank'; more.rel = 'noopener';
+    more.style.cssText = 'display:flex;align-items:center;min-height:44px;color:inherit';
+    wrap.appendChild(more);
+
     var v = S.version() || {};
     wrap.appendChild(el('div', 'muted section', 'Version ' + (v.version || '?') + (v.build ? ' \u00B7 build ' + v.build : '')));
     d.appendChild(wrap);
