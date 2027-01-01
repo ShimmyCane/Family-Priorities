@@ -18,6 +18,7 @@ Open `index.html` in a browser, or add `?demo=1` to the address for demo data. N
 - `index.html`, `css/app.css`, `js/*.js`: the app. Script order is in `index.html`.
 - `js/config.js`: the publishable key only. Never put a service-role key or a password in the repo.
 - `supabase/`: the SQL for the `fp_` tables (`001_fp.sql`), a rolled-back test, and a verification query.
+- `tests/`: `node tests/store.test.js` and `node tests/smoke.test.js` (needs Playwright; no network).
 - `database.json`, `schematic.md`, `todo.md`, `version log.md`: the design and history.
 - `convo/`: question and answer rounds. Never compacted; each round is a new version.
 - `ai/`: the AI working notes (brief and lessons).

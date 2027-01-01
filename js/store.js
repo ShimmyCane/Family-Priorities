@@ -133,6 +133,7 @@
   var loadedTasks = {};         /* task ids whose messages were loaded one by one */
   var pollTimer = null, refreshTimer = null, initP = null;
   var flushP = null, needRevert = false;
+  var writes = 0;               /* counts local changes, so a slow pull cannot undo a newer one */
 
   function setMode(m) {
     if (m === mode) return;
@@ -250,6 +251,7 @@
     return res.text().then(function (t) {
       var e = new Error(where + ': HTTP ' + res.status + ' ' + String(t).slice(0, 160));
       e.where = where; e.status = res.status;
+      try { var body = JSON.parse(t); e.code = body.code; e.detail = String(body.message || '') + ' ' + String(body.details || ''); } catch (x) { e.code = null; e.detail = String(t); }
       e.retry = res.status >= 500 || res.status === 408 || res.status === 429;
       throw e;
     });
@@ -262,10 +264,14 @@
   function request(method, path, body, prefer, retried) {
     var where = method + ' ' + path.split('?')[0];
     var opts = { method: method, headers: headers(prefer) };
+    var who = session;
     if (body !== undefined) opts.body = JSON.stringify(body);
     return fetch(CFG.url + '/rest/v1/' + path, opts).then(function (res) {
-      if (res.status === 401 && !retried && session && session.refresh) {
-        return refreshSession().then(function () { return request(method, path, body, prefer, true); });
+      if (res.status === 401 && !retried && session && session === who && session.refresh) {
+        return refreshSession().then(function () {
+          if (session !== who) throw netError(new Error('signed out'), where);
+          return request(method, path, body, prefer, true);
+        });
       }
       if (!res.ok) return httpError(res, where);
       if (res.status === 204) return [];
@@ -273,6 +279,18 @@
     }, function (err) { throw netError(err, where); });
   }
   function dbGet(path) { return request('GET', path); }
+  /* The API returns at most 1000 rows per request, so read in pages. The order in `path` must end in a unique column. */
+  var PAGE = 1000;
+  function dbGetAll(path) {
+    var all = [], seen = {};
+    function next(offset) {
+      return dbGet(path + '&limit=' + PAGE + '&offset=' + offset).then(function (rows) {
+        rows.forEach(function (r) { if (r.id === undefined || !seen[r.id]) { seen[r.id] = 1; all.push(r); } });
+        return rows.length < PAGE ? all : next(offset + PAGE);
+      });
+    }
+    return next(0);
+  }
 
   var refreshP = null;
   function refreshSession() {
@@ -283,7 +301,7 @@
       body: JSON.stringify({ refresh_token: session.refresh })
     }).then(function (res) {
       if (!res.ok) {
-        var e = new Error('refresh: HTTP ' + res.status); e.where = 'refresh sign-in'; e.status = res.status; e.retry = res.status >= 500;
+        var e = new Error('refresh: HTTP ' + res.status); e.where = 'refresh sign-in'; e.status = res.status; e.retry = res.status >= 500 || res.status === 408 || res.status === 429;
         throw e;
       }
       return res.json();
@@ -300,10 +318,21 @@
     });
     return refreshP;
   }
+  /* Unsent edits outlive the session. They are set aside under the user who made them,
+     and only that user's next sign-in takes them back. */
+  function heldKey(s) { return 'queue.' + (s.uid || s.email); }
+  function holdQueue() {
+    if (session && queue.length) kv.set(heldKey(session), (kv.get(heldKey(session), []) || []).concat(queue));
+    queue = []; saveQueue();
+  }
+  function takeHeldQueue() {
+    queue = kv.get(heldKey(session), []) || [];
+    saveQueue(); kv.del(heldKey(session));
+  }
   function dropSession(e) {
+    holdQueue();
     session = null; kv.del('session'); kv.del('cache');
     stopTimers();
-    queue = []; saveQueue();
     loadDevice();
     setMode('device');
     if (e) emitError('sign-in expired', e);
@@ -323,7 +352,10 @@
   function sendOp(op) {
     if (op.k === 'ins') {
       return request('POST', op.t, op.row, 'return=representation').then(function (rows) { mergeServer(op.t, op.id, rows); }, function (e) {
-        if (e.status === 409) return; /* already stored by an earlier try whose answer was lost */
+        /* 409 means several things. Only a duplicate id says the row is already stored (an earlier try whose answer was lost). */
+        if (e.status === 409 && e.code === '23505' && /_pkey|\(id\)=/.test(e.detail)) return;
+        /* the task's list was removed meanwhile: keep the task, with no list */
+        if (e.code === '23503' && op.t === 'fp_tasks' && op.row.list_id && /list_id/.test(e.detail)) { op.row.list_id = null; return sendOp(op); }
         throw e;
       });
     }
@@ -337,8 +369,11 @@
     function step() {
       if (!queue.length) return Promise.resolve();
       var go = session && session.token ? Promise.resolve() : (session && session.refresh ? refreshSession() : Promise.reject(netError(new Error('no token'), 'flush')));
-      return go.then(function () { return sendOp(queue[0]); }).then(function () {
-        queue.shift(); saveQueue(); setMode('live'); return step();
+      var op0 = null;
+      return go.then(function () { op0 = queue[0]; return op0 ? sendOp(op0) : null; }).then(function () {
+        if (!session) { stopped = true; return; }
+        if (queue[0] === op0) queue.shift();
+        saveQueue(); setMode('live'); return step();
       }, function (e) {
         if (!session) { stopped = true; return; }
         if (e.network || e.retry) { stopped = true; setMode('offline'); return; }
@@ -355,6 +390,7 @@
     return flushP;
   }
   function commit(ops, result) {
+    writes++;
     save();
     emit('change', { what: 'data' });
     if (mode === 'device' || DEMO) return Promise.resolve(result);
@@ -373,15 +409,17 @@
   function fetchAll() {
     return Promise.all([
       dbGet('family_members?select=name,avatar,color,role&order=display_order.asc'),
-      dbGet('fp_lists?select=*&order=display_order.asc'),
-      dbGet('fp_tasks?select=*&order=created_at.asc'),
+      dbGetAll('fp_lists?select=*&order=display_order.asc,id.asc'),
+      dbGetAll('fp_tasks?select=*&order=created_at.asc,id.asc'),
       dbGet('fp_messages?select=*&order=created_at.desc&limit=500'),
-      dbGet('fp_shopping?select=*&order=created_at.asc')
+      dbGetAll('fp_shopping?select=*&order=created_at.asc,id.asc')
     ]);
   }
   function pull(force) {
-    var before = sig();
+    var before = sig(), who = session, seq = writes;
     return fetchAll().then(function (r) {
+      if (session !== who) return;                        /* signed out while loading */
+      if (!force && (writes !== seq || queue.length)) return; /* changed while loading: the next poll reads it */
       var fetchedIds = {};
       var newMsgs = r[3].map(function (x) { return fromRow('fp_messages', x); }).reverse();
       newMsgs.forEach(function (m) { fetchedIds[m.id] = 1; });
@@ -422,49 +460,71 @@
     pollTimer = refreshTimer = null;
   }
 
-  /* ---------- device -> database migration (once, at sign-in) ---------- */
+  /* ---------- device -> database migration (at sign-in) ----------
+     Safe to repeat after a failure: every task, message and item gets its database id (sid) once,
+     saved on the device before anything is sent, and each part leaves the device copy as soon as it is stored. */
+  function insertOnce(table, rows) {
+    if (!rows.length) return Promise.resolve();
+    return request('POST', table + '?on_conflict=id', rows, 'resolution=ignore-duplicates,return=minimal');
+  }
+  function isUntouchedDefault(l) {
+    var m = /^loc-list-(\d+)$/.exec(l.id || '');
+    return !!(m && DEFAULT_LISTS[m[1] - 1] && DEFAULT_LISTS[m[1] - 1][0] === l.name);
+  }
   function migrate() {
     var d = kv.get('device', null);
     if (!d) return Promise.resolve();
-    var dl = d.lists || [], dt = (d.tasks || []).filter(function (t) { return isLoc(t.id); });
-    var dm = (d.messages || []).filter(function (m) { return isLoc(m.id); });
-    var ds = (d.shopping || []).filter(function (s) { return isLoc(s.id); });
-    if (!dt.length && !dm.length && !ds.length && !dl.length) { kv.del('device'); return Promise.resolve(); }
-    var names = {}, mem = me(), srvLists = [], rosterNames;
-    return Promise.all([dbGet('family_members?select=name,avatar,color,role&order=display_order.asc'), dbGet('fp_lists?select=*&order=display_order.asc')]).then(function (r) {
+    var dl = d.lists || [];
+    d.tasks = (d.tasks || []).filter(function (t) { return isLoc(t.id); });
+    d.messages = (d.messages || []).filter(function (m) { return isLoc(m.id); });
+    d.shopping = (d.shopping || []).filter(function (s) { return isLoc(s.id); });
+    if (!d.tasks.length && !d.messages.length && !d.shopping.length && !dl.length) { kv.del('device'); return Promise.resolve(); }
+    d.tasks.concat(d.messages, d.shopping).forEach(function (x) { if (!x.sid) x.sid = uuid(); });
+    kv.set('device', d);
+    var mem = me(), rosterNames = {}, fallback = null;
+    function nm(n) { return n && rosterNames[n] ? n : fallback; }
+    return Promise.all([dbGet('family_members?select=name,avatar,color,role&order=display_order.asc'), dbGetAll('fp_lists?select=*&order=display_order.asc,id.asc')]).then(function (r) {
       members = r[0].map(function (x) { return fromRow('family_members', x); });
-      rosterNames = {}; members.forEach(function (m) { rosterNames[m.name] = 1; });
-      var fallback = (mem && rosterNames[mem]) ? mem : (members[0] ? members[0].name : null);
-      function nm(n) { return n && rosterNames[n] ? n : fallback; }
-      srvLists = r[1].map(function (x) { return fromRow('fp_lists', x); });
+      members.forEach(function (m) { rosterNames[m.name] = 1; });
+      fallback = (mem && rosterNames[mem]) ? mem : (members[0] ? members[0].name : null);
+      var srvLists = r[1].map(function (x) { return fromRow('fp_lists', x); });
       var listMap = {}, missing = [];
       dl.forEach(function (l) {
         var f = null; srvLists.forEach(function (s) { if (s.name === l.name) f = s; });
-        if (f) listMap[l.id] = f.id; else missing.push(l);
+        if (f) { listMap[l.id] = f.id; return; }
+        /* a starter list with nothing in it is not sent: it may have been renamed or deleted on purpose */
+        if (isUntouchedDefault(l) && !d.tasks.some(function (t) { return t.listId === l.id; })) return;
+        missing.push(l);
       });
       var maxOrder = 0; srvLists.forEach(function (s) { if (s.displayOrder > maxOrder) maxOrder = s.displayOrder; });
       var insLists = missing.length ? request('POST', 'fp_lists', missing.map(function (l, i) { return { name: l.name, emoji: l.emoji || null, display_order: maxOrder + i + 1 }; }), 'return=representation') : Promise.resolve([]);
       return insLists.then(function (rows) {
         rows.forEach(function (row, i) { listMap[missing[i].id] = row.id; });
-        var tsorted = dt.slice().sort(function (a, b) { return a.sortKey - b.sortKey; });
-        var rowsT = tsorted.map(function (t) {
+        var rowsT = d.tasks.slice().sort(function (a, b) { return a.sortKey - b.sortKey; }).map(function (t) {
           var row = toRow('fp_tasks', t);
+          row.id = t.sid;
           row.owner = nm(t.owner); row.created_by = nm(t.createdBy);
           row.handoff_from = t.handoffFrom && rosterNames[t.handoffFrom] ? t.handoffFrom : null;
           if (!row.handoff_from) { row.handoff_at = null; if (row.status === 'pending') row.status = 'open'; }
           row.list_id = t.listId && listMap[t.listId] ? listMap[t.listId] : null;
           return row;
         });
-        return (rowsT.length ? request('POST', 'fp_tasks', rowsT, 'return=representation') : Promise.resolve([])).then(function (ins) {
-          var taskMap = {};
-          ins.forEach(function (row, i) { taskMap[tsorted[i].id] = row.id; });
-          var rowsM = [];
-          dm.forEach(function (m) { if (taskMap[m.taskId]) rowsM.push({ task_id: taskMap[m.taskId], author: nm(m.author), body: m.body }); });
-          var rowsS = ds.map(function (s) { return { name: s.name, quantity: s.quantity || null, ticked: !!s.ticked, added_by: s.addedBy || null }; });
-          return (rowsM.length ? request('POST', 'fp_messages', rowsM, 'return=minimal') : Promise.resolve()).then(function () {
-            return rowsS.length ? request('POST', 'fp_shopping', rowsS, 'return=minimal') : null;
+        return insertOnce('fp_tasks', rowsT);
+      }).then(function () {
+        var sent = {};
+        d.tasks.forEach(function (t) { sent[t.id] = t.sid; });
+        d.messages.forEach(function (m) { if (sent[m.taskId]) m.taskId = sent[m.taskId]; });
+        d.messages = d.messages.filter(function (m) { return !isLoc(m.taskId); }); /* the rest have no task */
+        d.tasks = []; kv.set('device', d);
+        return insertOnce('fp_shopping', d.shopping.map(function (s) { return { id: s.sid, name: s.name, quantity: s.quantity || null, ticked: !!s.ticked, added_by: s.addedBy || null }; }));
+      }).then(function () {
+        d.shopping = []; kv.set('device', d);
+        /* one at a time keeps their order; a message whose task has since been deleted is skipped */
+        return d.messages.slice().reduce(function (p, m) {
+          return p.then(function () {
+            return insertOnce('fp_messages', [{ id: m.sid, task_id: m.taskId, author: nm(m.author), body: m.body }]).then(null, function (e) { if (e.code !== '23503') throw e; });
           });
-        });
+        }, Promise.resolve());
       });
     }).then(function () { kv.del('device'); }, function (e) {
       emitError('move device data to the database', e);
@@ -484,9 +544,9 @@
     loadCache(); mode = 'offline';
     emit('change', { what: 'init' });
     initP = refreshSession().then(function () {
-      return migrate();
-    }).then(function () {
       return flush();
+    }).then(function () {
+      return migrate();
     }).then(function () {
       startTimers();
       return pull(true);
@@ -506,8 +566,10 @@
     }, function (err) { throw netError(err, 'sign-in'); }).then(function (data) {
       session = { token: data.access_token, refresh: data.refresh_token, uid: data.user && data.user.id, email: (data.user && data.user.email) || email };
       kv.set('session', { refresh: session.refresh, uid: session.uid, email: session.email });
-      queue = [];
+      takeHeldQueue();
       mode = 'live';
+      return flush();
+    }).then(function () {
       return migrate();
     }).then(function () {
       startTimers();
@@ -524,7 +586,8 @@
     var done = session && queue.length && mode === 'live' ? flush() : Promise.resolve();
     return done.then(function () {
       stopTimers();
-      session = null; kv.del('session'); kv.del('cache'); queue = []; saveQueue();
+      holdQueue();
+      session = null; kv.del('session'); kv.del('cache');
       loadDevice();
       mode = 'device';
       emit('status', { mode: mode, user: null });
@@ -739,7 +802,9 @@
   }
   function loadMessages(taskId) {
     if (mode === 'device' || DEMO || !session) return Promise.resolve(messagesOf(taskId));
-    return dbGet('fp_messages?select=*&task_id=eq.' + encodeURIComponent(taskId) + '&order=created_at.asc').then(function (rows) {
+    var who = session;
+    return dbGetAll('fp_messages?select=*&task_id=eq.' + encodeURIComponent(taskId) + '&order=created_at.asc,id.asc').then(function (rows) {
+      if (session !== who) return messagesOf(taskId);
       loadedTasks[taskId] = 1;
       var before = JSON.stringify(messagesOf(taskId));
       var fresh = rows.map(function (r) { return fromRow('fp_messages', r); });
@@ -898,10 +963,15 @@
     var n = null;
     notesA.forEach(function (x) { if (x.id === id) n = x; });
     if (!n) return fail('That note is not on this device.', 'notes');
-    n.status = status === 'done' ? 'done' : 'open'; saveNotes(); emit('change', { what: 'notes' });
+    n.status = status === 'done' ? 'done' : 'open';
+    if (n.synced) n.statusUnsent = true;
+    saveNotes(); emit('change', { what: 'notes' });
     if (!session || !n.synced) return Promise.resolve(clone(n));
-    return request('PATCH', 'gen_notes?identifier=eq.' + encodeURIComponent(id), { status: n.status }, 'return=minimal')
-      .then(function () { return clone(n); }, function (e) { emitError('notes', e); return clone(n); });
+    return sendStatus(n).then(function () { return clone(n); }, function (e) { emitError('notes', e); return clone(n); });
+  }
+  function sendStatus(n) {
+    return request('PATCH', 'gen_notes?identifier=eq.' + encodeURIComponent(n.id), { status: n.status }, 'return=minimal')
+      .then(function () { delete n.statusUnsent; saveNotes(); });
   }
   function loadNotes() {
     if (!session) return Promise.resolve(notesOut());
@@ -912,12 +982,19 @@
         return request('POST', 'gen_notes', [noteRow(n)], 'return=minimal').then(function () { n.synced = true; }, function () { /* try again next time */ });
       });
     });
+    notesA.filter(function (n) { return n.synced && n.statusUnsent; }).forEach(function (n) {
+      sendAll = sendAll.then(function () { return sendStatus(n).then(null, function () { /* try again next time */ }); });
+    });
     return sendAll.then(function () {
       return dbGet('gen_notes?select=identifier,sub_project,status,description,item,identifiers,version,noted_at&project=eq.' +
         encodeURIComponent(NOTE_PROJECT) + '&order=noted_at.desc&limit=200');
     }).then(function (rows) {
-      var keep = notesA.filter(function (n) { return !n.synced; });
-      notesA = keep.concat(rows.map(noteFromRow));
+      var fresh = rows.map(noteFromRow), byId = {};
+      fresh.forEach(function (n) { byId[n.id] = n; });
+      /* a note whose send answer was lost is already there; an unsent status change still wins */
+      var keep = notesA.filter(function (n) { return !n.synced && !byId[n.id]; });
+      notesA.forEach(function (n) { if (n.statusUnsent && byId[n.id]) { byId[n.id].status = n.status; byId[n.id].statusUnsent = true; } });
+      notesA = keep.concat(fresh);
       saveNotes(); emit('change', { what: 'notes' });
       return notesOut();
     }, function (e) { emitError('notes', e); return notesOut(); });

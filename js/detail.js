@@ -168,8 +168,7 @@
     if (f.kind === 'text') { ctl.maxLength = 300; }
     wrap.appendChild(ctl);
     st.ctl[f.key] = ctl;
-    var evt = (f.kind === 'text' || f.kind === 'textarea' || f.kind === 'for' || f.kind === 'number') ? 'change' : 'change';
-    ctl.addEventListener(evt, function () { commitField(f); });
+    ctl.addEventListener('change', function () { commitField(f); });
     if (f.kind === 'date') { ctl.addEventListener('input', updateTimeline); }
     return wrap;
   }

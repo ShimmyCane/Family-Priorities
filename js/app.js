@@ -8,7 +8,7 @@
   var errors = [];
   var lastSig = '';
   var renderTimer = null, toastTimer = null;
-  var shoppingEl = null, shoppingDone = false;
+  var shoppingEl = null;
 
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) {
@@ -238,14 +238,17 @@
       box.addEventListener('input', parsed);
       parsed();
       var r = el('div', 'row');
-      r.appendChild(btn('Add', 'btn', function () {
+      var add = btn('Add', 'btn', function () {
         var p = parsed();
         if (!p.ok) { return; }
+        add.disabled = true;
         S.addTask({ title: p.title, dueDate: p.dueDate, priority: p.priority, notes: p.notes, listId: listId || null })
           .then(function () { closeSheet(); scheduleRender(); }, function (e) {
+            add.disabled = false;
             err.textContent = e && e.message ? e.message : 'Could not add the task.';
           });
-      }));
+      });
+      r.appendChild(add);
       r.appendChild(btn('More options', 'btn-quiet', function () { closeSheet(); FP.detail.openNew(listId); }));
       body.appendChild(r);
     });
@@ -443,7 +446,8 @@
       if (!shoppingEl) { shoppingEl = el('div', 'shopping'); }
       s.appendChild(shoppingEl);
       main.appendChild(s);
-      if (!shoppingDone && FP.shopping && FP.shopping.render) { shoppingDone = true; FP.shopping.render(shoppingEl); }
+      /* the page drops its listener if data changes while it is off screen; draw it afresh then */
+      if (!shoppingEl._fpsHandler && FP.shopping && FP.shopping.render) { FP.shopping.render(shoppingEl); }
       return;
     }
     if (state.listId) {
@@ -708,6 +712,12 @@
     wrap.appendChild(tools);
 
     if (FP.notes && FP.notes.render) { wrap.appendChild(FP.notes.render()); }
+
+    var more = el('a', null, 'See more projects');
+    more.href = 'https://shimmycane.github.io/Index/categories/family.html';
+    more.target = '_blank'; more.rel = 'noopener';
+    more.style.cssText = 'display:flex;align-items:center;min-height:44px;color:inherit';
+    wrap.appendChild(more);
 
     var v = S.version() || {};
     wrap.appendChild(el('div', 'muted section', 'Version ' + (v.version || '?') + (v.build ? ' \u00B7 build ' + v.build : '')));
